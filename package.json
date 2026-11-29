@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "sensor": "node server/mock-sensor.mjs",
+    "verify:sensors": "node scripts/verify-sensors.mjs",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview"
