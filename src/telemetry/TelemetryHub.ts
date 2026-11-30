@@ -44,7 +44,12 @@ export interface SensorView {
   readonly gaps: readonly DataGap[]
   readonly lastMessageAt?: number
   readonly retryAt?: number
+  /** First failure in the current outage; short-lived snapshots do not clear it. */
+  readonly outageSince?: number
+  readonly manualRetryAvailableAt?: number
   readonly error?: string
+  /** Protocol inconsistency remains visible until a trusted snapshot restores continuity. */
+  readonly integrityError?: string
 }
 
 export interface ConnectionSummary {
@@ -76,6 +81,8 @@ export interface TelemetryHubOptions {
   retryMaxMs?: number
   historyLimit?: number
   staleAfterMultiplier?: number
+  stableConnectionMs?: number
+  manualRetryCooldownMs?: number
 }
 
 interface ConnectionRecord {
@@ -85,6 +92,8 @@ interface ConnectionRecord {
   lastFrameAt: number
   failures: number
   retryAt: number
+  liveSince?: number
+  manualRetryAvailableAt: number
 }
 
 const EMPTY_SUMMARY: ConnectionSummary = {
@@ -121,6 +130,12 @@ function isMetadata(value: unknown): value is SensorMetadata {
     && typeof value.expectedIntervalMs === 'number'
     && Number.isFinite(value.expectedIntervalMs)
     && value.expectedIntervalMs > 0
+}
+
+function sameReading(left: SensorReading, right: SensorReading): boolean {
+  return left.value === right.value
+    && left.observedAt === right.observedAt
+    && left.quality === right.quality
 }
 
 /** Validate the JSON boundary before a message can change chart state. */
@@ -177,6 +192,8 @@ export class TelemetryHub {
       retryMaxMs: options.retryMaxMs ?? 30_000,
       historyLimit: options.historyLimit ?? 120,
       staleAfterMultiplier: options.staleAfterMultiplier ?? 3,
+      stableConnectionMs: options.stableConnectionMs ?? 30_000,
+      manualRetryCooldownMs: options.manualRetryCooldownMs ?? 5_000,
     }
   }
 
@@ -189,7 +206,10 @@ export class TelemetryHub {
       if (next.has(id)) continue
       this.desired.delete(id)
       this.retireSocket(id, 1000, 'Sensor no longer requested')
-      this.publish(id, { connection: 'idle', retryAt: undefined, error: undefined })
+      this.publish(id, {
+        connection: 'idle', retryAt: undefined, outageSince: undefined,
+        manualRetryAvailableAt: undefined, error: undefined, integrityError: undefined,
+      })
     }
     for (const id of next) {
       if (this.desired.has(id)) continue
@@ -197,7 +217,12 @@ export class TelemetryHub {
       const record = this.ensureConnection(id)
       record.retryAt = 0
       record.failures = 0
-      this.publish(id, { connection: 'queued', retryAt: undefined, error: undefined })
+      record.liveSince = undefined
+      record.manualRetryAvailableAt = 0
+      this.publish(id, {
+        connection: 'queued', retryAt: undefined, outageSince: undefined,
+        manualRetryAvailableAt: undefined, error: undefined, integrityError: undefined,
+      })
     }
 
     if (!this.scheduler) {
@@ -216,7 +241,10 @@ export class TelemetryHub {
     this.scheduler = undefined
     for (const id of this.desired) {
       this.retireSocket(id, 1000, 'Dashboard stopped')
-      this.publish(id, { connection: 'idle', retryAt: undefined })
+      this.publish(id, {
+        connection: 'idle', retryAt: undefined, outageSince: undefined,
+        manualRetryAvailableAt: undefined, error: undefined, integrityError: undefined,
+      })
     }
     this.desired.clear()
     this.recomputeSummary()
@@ -232,6 +260,29 @@ export class TelemetryHub {
 
   getConnectionSummary(): ConnectionSummary {
     return this.summary
+  }
+
+  /** Bypass one wait for a disconnected sensor without bypassing the connection cap. */
+  retrySensor(id: SensorId): boolean {
+    if (!this.running || !this.desired.has(id)) return false
+    const view = this.ensureView(id)
+    if (view.connection !== 'retrying' && view.connection !== 'failed') return false
+    const record = this.ensureConnection(id)
+    const now = this.options.now()
+    if (now < record.manualRetryAvailableAt) return false
+
+    record.manualRetryAvailableAt = now + this.options.manualRetryCooldownMs
+    record.retryAt = 0
+    // A manual request goes behind sensors that have never had a first attempt.
+    this.desired.delete(id)
+    this.desired.add(id)
+    this.publish(id, {
+      connection: 'queued',
+      retryAt: undefined,
+      manualRetryAvailableAt: record.manualRetryAvailableAt,
+    })
+    this.pump()
+    return true
   }
 
   subscribeSensor(id: SensorId, listener: () => void): () => void {
@@ -270,7 +321,10 @@ export class TelemetryHub {
   private ensureConnection(id: SensorId): ConnectionRecord {
     let record = this.connections.get(id)
     if (!record) {
-      record = { inFlight: false, startedAt: 0, lastFrameAt: 0, failures: 0, retryAt: 0 }
+      record = {
+        inFlight: false, startedAt: 0, lastFrameAt: 0, failures: 0,
+        retryAt: 0, liveSince: undefined, manualRetryAvailableAt: 0,
+      }
       this.connections.set(id, record)
     }
     return record
@@ -328,7 +382,7 @@ export class TelemetryHub {
     record.inFlight = true
     record.startedAt = this.options.now()
     this.connectingCount += 1
-    this.publish(id, { connection: 'connecting', retryAt: undefined, error: undefined })
+    this.publish(id, { connection: 'connecting', retryAt: undefined })
 
     let socket: WebSocketLike
     try {
@@ -389,7 +443,12 @@ export class TelemetryHub {
       }
       if (!this.running || !this.desired.has(id)) return
       if (event.code === 1008) {
-        this.publish(id, { connection: 'failed', retryAt: undefined, error: 'Sensor rejected by server' })
+        record.liveSince = undefined
+        this.publish(id, {
+          connection: 'failed', retryAt: undefined,
+          outageSince: this.ensureView(id).outageSince ?? this.options.now(),
+          error: 'Sensor rejected by server',
+        })
       } else {
         this.scheduleRetry(id, `Connection closed (${event.code})`)
       }
@@ -404,15 +463,12 @@ export class TelemetryHub {
 
     if (hasPrevious && previous.epoch === message.epoch) {
       if (message.seq < previous.seq!) {
-        this.failAndRetry(id, 'Snapshot sequence moved backward')
+        this.failAndRetry(id, 'Snapshot sequence moved backward', true)
         return
       }
-      if (message.seq === previous.seq && previous.latest && (
-        message.reading.value !== previous.latest.value
-        || message.reading.observedAt !== previous.latest.observedAt
-        || message.reading.quality !== previous.latest.quality
-      )) {
-        this.failAndRetry(id, 'Snapshot changed an existing reading')
+      if (message.seq === previous.seq && previous.latest
+        && !sameReading(message.reading, previous.latest)) {
+        this.failAndRetry(id, 'Snapshot changed an existing reading', true)
         return
       }
     }
@@ -441,7 +497,7 @@ export class TelemetryHub {
       ? [...previous.history, point].slice(-this.options.historyLimit)
       : previous.history
     const gaps = gap ? [...previous.gaps, gap].slice(-20) : previous.gaps
-    record.failures = 0
+    record.liveSince = this.options.now()
     record.retryAt = 0
     this.publish(id, {
       connection: 'live',
@@ -455,6 +511,7 @@ export class TelemetryHub {
       lastMessageAt: record.lastFrameAt,
       retryAt: undefined,
       error: undefined,
+      integrityError: undefined,
     })
   }
 
@@ -468,7 +525,13 @@ export class TelemetryHub {
       this.failAndRetry(id, 'Server epoch changed')
       return
     }
-    if (message.seq <= previous.seq) return
+    if (message.seq === previous.seq) {
+      if (previous.latest && !sameReading(message.reading, previous.latest)) {
+        this.failAndRetry(id, `Conflicting update for sequence ${message.seq}`, true)
+      }
+      return
+    }
+    if (message.seq < previous.seq) return
     if (message.seq !== previous.seq + 1) {
       this.failAndRetry(id, 'Sequence gap')
       return
@@ -508,6 +571,12 @@ export class TelemetryHub {
           this.failAndRetry(id, 'Telemetry heartbeat timed out')
         }
       }
+      if (view.connection === 'live' && record.liveSince !== undefined
+        && now - record.liveSince >= this.options.stableConnectionMs
+        && (record.failures > 0 || view.outageSince !== undefined)) {
+        record.failures = 0
+        if (view.outageSince !== undefined) this.publish(id, { outageSince: undefined })
+      }
       if (view.latest) {
         const freshness = this.readingFreshness(view.latest, view.metadata)
         if (freshness !== view.freshness) this.publish(id, { freshness })
@@ -515,7 +584,8 @@ export class TelemetryHub {
     }
   }
 
-  private failAndRetry(id: SensorId, reason: string): void {
+  private failAndRetry(id: SensorId, reason: string, integrityFailure = false): void {
+    if (integrityFailure) this.publish(id, { integrityError: reason })
     this.retireSocket(id, 4000, reason)
     this.scheduleRetry(id, reason)
   }
@@ -543,12 +613,17 @@ export class TelemetryHub {
   private scheduleRetry(id: SensorId, reason: string): void {
     if (!this.running || !this.desired.has(id)) return
     const record = this.ensureConnection(id)
+    record.liveSince = undefined
     record.failures += 1
     const base = Math.min(this.options.retryMaxMs,
       this.options.retryBaseMs * 2 ** Math.min(record.failures - 1, 16))
     const delay = Math.max(0, Math.round(base * (0.8 + this.options.random() * 0.4)))
     record.retryAt = this.options.now() + delay
-    this.publish(id, { connection: 'retrying', retryAt: record.retryAt, error: reason })
+    this.publish(id, {
+      connection: 'retrying', retryAt: record.retryAt,
+      outageSince: this.ensureView(id).outageSince ?? this.options.now(),
+      error: reason,
+    })
   }
 }
 

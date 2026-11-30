@@ -240,6 +240,39 @@ test('a same-epoch snapshot cannot move a reading backward or change its value',
   assert.equal(hub.getSensorSnapshot('7').latest.value, 41)
 })
 
+test('a conflicting duplicate update preserves the trusted reading until resync', async (t) => {
+  const { hub, sockets, advance, now } = fixture(t)
+  hub.setActiveSensors(['7'])
+  sockets[0].open()
+  sockets[0].message(snapshot('7', 41, 'epoch-a', now()))
+
+  const duplicate = update('7', 41, 'epoch-a', now())
+  sockets[0].message(duplicate)
+  assert.equal(hub.getSensorSnapshot('7').connection, 'live', 'an identical duplicate is harmless')
+
+  duplicate.reading.value = 999
+  sockets[0].message(duplicate)
+  const conflicted = hub.getSensorSnapshot('7')
+  assert.equal(conflicted.connection, 'retrying')
+  assert.equal(conflicted.seq, 41)
+  assert.equal(conflicted.latest.value, 41)
+  assert.deepEqual(conflicted.history.map((point) => point.seq), [41])
+  assert.match(conflicted.integrityError, /Conflicting update for sequence 41/)
+
+  advance(500)
+  await waitUntil(() => sockets.length === 2)
+  sockets[1].open()
+  sockets[1].serverClose()
+  assert.match(hub.getSensorSnapshot('7').integrityError, /Conflicting update/, 'later transport errors do not hide the conflict')
+
+  advance(1_000)
+  await waitUntil(() => sockets.length === 3)
+  sockets[2].open()
+  sockets[2].message(snapshot('7', 42, 'epoch-a', now()))
+  assert.equal(hub.getSensorSnapshot('7').integrityError, undefined)
+  assert.equal(hub.getSensorSnapshot('7').connection, 'live')
+})
+
 test('a sequence gap on a live socket resyncs that sensor before accepting new values', async (t) => {
   const { hub, sockets, advance, now } = fixture(t)
   hub.setActiveSensors(['7', '8'])
@@ -307,6 +340,79 @@ test('stopping and restarting clears a pending retry delay', (t) => {
   hub.stop()
   hub.setActiveSensors(['7'])
   assert.equal(sockets.length, 2, 'a fresh start should open without waiting for an obsolete retry timer')
+})
+
+test('short-lived snapshots keep increasing retry delay until the feed stays live', async (t) => {
+  const { hub, sockets, advance, now } = fixture(t, { silenceTimeoutMs: 60_000 })
+  hub.setActiveSensors(['7'])
+  sockets[0].open()
+  sockets[0].message(snapshot('7', 0, 'epoch-a', now()))
+  sockets[0].serverClose()
+  assert.equal(hub.getSensorSnapshot('7').retryAt - now(), 500)
+  assert.equal(hub.getSensorSnapshot('7').outageSince, START)
+
+  advance(500)
+  await waitUntil(() => sockets.length === 2)
+  sockets[1].open()
+  sockets[1].message(snapshot('7', 1, 'epoch-a', now()))
+  assert.equal(hub.getSensorSnapshot('7').outageSince, START)
+  sockets[1].serverClose()
+  assert.equal(hub.getSensorSnapshot('7').retryAt - now(), 1_000)
+
+  advance(1_000)
+  await waitUntil(() => sockets.length === 3)
+  sockets[2].open()
+  sockets[2].message(snapshot('7', 2, 'epoch-a', now()))
+  advance(30_000)
+  await waitUntil(() => hub.getSensorSnapshot('7').outageSince === undefined)
+  sockets[2].serverClose()
+  assert.equal(hub.getSensorSnapshot('7').retryAt - now(), 500)
+})
+
+test('manual retry is per sensor, rate limited, and respects queued peers', async (t) => {
+  const { hub, sockets, advance, now } = fixture(t, {
+    batchSize: 1,
+    maxConnecting: 1,
+    retryBaseMs: 30_000,
+    retryMaxMs: 30_000,
+  })
+  hub.setActiveSensors(['7', '8'])
+  sockets[0].open()
+  sockets[0].message(snapshot('7', 0, 'epoch-a', now()))
+  sockets[0].serverClose()
+  assert.equal(hub.getSensorSnapshot('7').retryAt - now(), 30_000)
+
+  assert.equal(hub.retrySensor('7'), true)
+  assert.equal(hub.getSensorSnapshot('7').manualRetryAvailableAt, now() + 5_000)
+  assert.equal(sockets[1].url.endsWith('/8'), true, 'a never-opened peer gets its attempt first')
+  assert.equal(hub.retrySensor('7'), false, 'a queued sensor cannot be retried twice')
+  sockets[1].open()
+  await waitUntil(() => sockets.length === 3)
+  assert.equal(sockets[2].url.endsWith('/7'), true)
+  sockets[2].open()
+  sockets[2].message(snapshot('7', 1, 'epoch-a', now()))
+  sockets[2].serverClose()
+  assert.equal(hub.retrySensor('7'), false, 'manual cooldown prevents repeated bypasses')
+  advance(5_000)
+  assert.equal(hub.retrySensor('7'), true)
+  await waitUntil(() => sockets.length === 4)
+  assert.equal(sockets[3].url.endsWith('/7'), true)
+})
+
+test('a policy-rejected feed can be retried manually after its cause is fixed', (t) => {
+  const { hub, sockets, advance } = fixture(t)
+  hub.setActiveSensors(['101'])
+  sockets[0].open()
+  sockets[0].serverClose(1008)
+  assert.equal(hub.getSensorSnapshot('101').connection, 'failed')
+  assert.equal(hub.retrySensor('101'), true)
+  assert.equal(sockets.length, 2)
+  sockets[1].open()
+  sockets[1].serverClose(1008)
+  assert.equal(hub.retrySensor('101'), false)
+  advance(5_000)
+  assert.equal(hub.retrySensor('101'), true)
+  assert.equal(sockets.length, 3)
 })
 
 test('policy rejection stops retries for that sensor', async (t) => {
