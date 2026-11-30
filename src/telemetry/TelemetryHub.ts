@@ -525,13 +525,16 @@ export class TelemetryHub {
       this.failAndRetry(id, 'Server epoch changed')
       return
     }
-    if (message.seq === previous.seq) {
-      if (previous.latest && !sameReading(message.reading, previous.latest)) {
+    if (message.seq <= previous.seq) {
+      const knownReading = message.seq === previous.seq
+        ? previous.latest
+        : previous.history.find((point) =>
+          point.epoch === message.epoch && point.seq === message.seq)?.reading
+      if (knownReading && !sameReading(message.reading, knownReading)) {
         this.failAndRetry(id, `Conflicting update for sequence ${message.seq}`, true)
       }
       return
     }
-    if (message.seq < previous.seq) return
     if (message.seq !== previous.seq + 1) {
       this.failAndRetry(id, 'Sequence gap')
       return

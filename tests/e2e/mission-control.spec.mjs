@@ -131,6 +131,10 @@ test('100 browser feeds stay live while one sensor pauses and reconnects', async
   await expect(rowOne.getByText('Bad quality')).toHaveCount(0)
   await expect(rowOne.getByText('Uncertain quality')).toHaveCount(0)
   await expect(page.locator('.chart-quality-bad').first()).toBeVisible()
+  await expect.poll(async () => {
+    const path = await page.locator('.telemetry-chart path').first().getAttribute('d') ?? ''
+    return path.split('M').length
+  }).toBeGreaterThan(2)
 
   const peerObservedBeforePause = await rowFive.locator('.observed-time').innerText()
   sensorServer.stdin.write('p 1\n')
@@ -214,4 +218,34 @@ test('a prolonged outage offers a per-sensor manual retry', async ({ page }, tes
   if (await retryButton.isVisible()) await retryButton.click()
   await expect(rowOne.getByText('Live', { exact: true })).toBeVisible({ timeout: 20_000 })
   expect(pageErrors).toEqual([])
+})
+
+test('a policy-rejected feed reconnects only after its Retry now button is clicked', async ({ page }) => {
+  let sensorOneAttempts = 0
+  const sensorFiveSockets = []
+  page.on('websocket', (socket) => {
+    if (socket.url().endsWith('/sensors/5')) sensorFiveSockets.push(socket)
+  })
+  await page.routeWebSocket('ws://127.0.0.1:18080/sensors/1', async (socket) => {
+    sensorOneAttempts += 1
+    if (sensorOneAttempts === 1) {
+      await socket.close({ code: 1008, reason: 'Test policy rejection' })
+      return
+    }
+    socket.connectToServer()
+  })
+
+  await page.goto('/')
+  const rowOne = page.getByRole('row').filter({ hasText: 'Ground pressure 001' })
+  const rowFive = page.getByRole('row').filter({ hasText: 'Ground pressure 005' })
+  await expect(rowOne.getByText('Unavailable')).toBeVisible({ timeout: 20_000 })
+  await expect(rowFive.getByText('Live', { exact: true })).toBeVisible()
+  await expect.poll(() => sensorOneAttempts).toBe(1)
+  const peerSocketsBeforeRetry = sensorFiveSockets.length
+
+  await rowOne.getByRole('button', { name: 'Retry Ground pressure 001 now' }).click()
+  await expect.poll(() => sensorOneAttempts).toBe(2)
+  await expect(rowOne.getByText('Live', { exact: true })).toBeVisible({ timeout: 20_000 })
+  expect(sensorFiveSockets).toHaveLength(peerSocketsBeforeRetry)
+  expect(sensorFiveSockets.filter((socket) => !socket.isClosed())).toHaveLength(1)
 })

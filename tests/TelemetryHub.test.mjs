@@ -273,6 +273,27 @@ test('a conflicting duplicate update preserves the trusted reading until resync'
   assert.equal(hub.getSensorSnapshot('7').connection, 'live')
 })
 
+test('an older sequence with changed content is rejected while its reading remains in history', (t) => {
+  const { hub, sockets, now } = fixture(t)
+  hub.setActiveSensors(['7'])
+  sockets[0].open()
+  sockets[0].message(snapshot('7', 41, 'epoch-a', now()))
+  sockets[0].message(update('7', 42, 'epoch-a', now()))
+
+  sockets[0].message(update('7', 41, 'epoch-a', now()))
+  assert.equal(hub.getSensorSnapshot('7').connection, 'live', 'unchanged retransmission is harmless')
+
+  const conflicting = update('7', 41, 'epoch-a', now())
+  conflicting.reading.value = 999
+  sockets[0].message(conflicting)
+  const view = hub.getSensorSnapshot('7')
+  assert.equal(view.connection, 'retrying')
+  assert.equal(view.seq, 42)
+  assert.equal(view.latest.value, 42)
+  assert.deepEqual(view.history.map((point) => point.seq), [41, 42])
+  assert.match(view.integrityError, /Conflicting update for sequence 41/)
+})
+
 test('a sequence gap on a live socket resyncs that sensor before accepting new values', async (t) => {
   const { hub, sockets, advance, now } = fixture(t)
   hub.setActiveSensors(['7', '8'])

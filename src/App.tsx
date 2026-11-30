@@ -246,7 +246,7 @@ const TelemetryPane = memo(function TelemetryPane({ selectedIds }: { selectedIds
             {chart.lines.length > 6 && <span className="legend-overflow">+{chart.lines.length - 6} more</span>}
           </div>
           <span className="chart-note">
-            Each line uses its own value scale. Missing or non-good readings break the line; a colored dot marks the latest non-good reading.
+            Each line uses its own value scale. Missing or non-good readings break the line; colored dots mark recent non-good readings.
             {views.length > 12 && ' Narrow the selection to inspect overlapping trends.'}
           </span>
         </div>
