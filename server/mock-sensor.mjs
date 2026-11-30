@@ -39,6 +39,7 @@ for (let index = 1; index <= SENSOR_COUNT; index += 1) {
     reading: { value: family.base, observedAt: startedAt, quality: 'good' },
     seq: 0,
     paused: false,
+    quality: 'good',
     family,
     randomState: Math.imul(index, 2_654_435_761) >>> 0,
   })
@@ -79,7 +80,7 @@ function advance(sensor, observedAt) {
   sensor.reading = {
     value: Number(value.toFixed(decimals)),
     observedAt,
-    quality: 'good',
+    quality: sensor.quality,
   }
   sensor.seq += 1
 }
@@ -164,15 +165,21 @@ const timer = setInterval(() => {
 
 const terminal = createInterface({ input: process.stdin, output: process.stdout })
 terminal.on('line', (line) => {
-  const [command, sensorId] = line.trim().split(/\s+/)
+  const [command, sensorId, quality] = line.trim().split(/\s+/)
   if (command === 'q' || command === 'quit') {
     shutdown()
     return
   }
   const sensor = sensors.get(sensorId)
 
+  if (command === 'quality' && sensor && ['good', 'uncertain', 'bad'].includes(quality)) {
+    sensor.quality = quality
+    console.log(`quality ${sensorId} ${quality}: ${sensor.metadata.label}`)
+    return
+  }
+
   if (!sensor || !['p', 'r', 'd'].includes(command)) {
-    console.log('Use p <id> to pause, r <id> to resume, or d <id> to disconnect (IDs 1–100).')
+    console.log('Use p <id> to pause, r <id> to resume, d <id> to disconnect, or quality <id> good|uncertain|bad (IDs 1–100).')
     return
   }
 
@@ -187,7 +194,7 @@ terminal.on('line', (line) => {
 
 server.on('listening', () => {
   console.log(`Mock telemetry server: ws://${HOST}:${server.address().port}/sensors/1 through /sensors/100`)
-  console.log('Commands: p 7 (pause), r 7 (resume), d 7 (disconnect), q (quit)')
+  console.log('Commands: p 7 (pause), r 7 (resume), d 7 (disconnect), quality 7 bad, quality 7 good, q (quit)')
 })
 
 server.on('error', (error) => {
