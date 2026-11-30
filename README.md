@@ -80,7 +80,8 @@ will need stored samples before it can backfill gaps.
 ```bash
 npm run verify:sensors  # 100 Node WebSocket clients against a running simulator
 npm test                # hub unit tests and real simulator integration test
-npm run test:e2e        # Google Chrome: 100 browser sockets and dashboard flows
+npx playwright install chromium-headless-shell  # one-time browser install
+npm run test:e2e        # Chromium: 100 browser sockets and dashboard flows
 npm run lint
 npm run build
 ```
@@ -92,7 +93,7 @@ update, sensor quality, manual retry, and the narrow layout.
 
 The tests are intentionally layered: hub unit tests cover sequence rules,
 batching, isolated retries, freshness, and bounded history; the integration
-test exercises simulator terminal controls; Chrome exercises the visible
+test exercises simulator terminal controls; Chromium exercises the visible
 dashboard. Backfill and historical-range tests belong with the future history
 API. Sustained high-rate load, background-tab recovery, and other browsers
 are later performance and compatibility work.
