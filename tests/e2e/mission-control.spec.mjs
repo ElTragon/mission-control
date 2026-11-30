@@ -120,6 +120,18 @@ test('100 browser feeds stay live while one sensor pauses and reconnects', async
   await expect(rowOne.getByText('Live', { exact: true })).toBeVisible()
   await expect(rowFive.getByText('Live', { exact: true })).toBeVisible()
 
+  sensorServer.stdin.write('quality 1 bad\n')
+  await expect(rowOne.getByText('Bad quality')).toBeVisible({ timeout: 12_000 })
+  await expect(rowFive.getByText('Bad quality')).toHaveCount(0)
+  await expect(page.locator('.chart-quality-bad').first()).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('dashboard-bad-quality.png') })
+  sensorServer.stdin.write('quality 1 uncertain\n')
+  await expect(rowOne.getByText('Uncertain quality')).toBeVisible({ timeout: 12_000 })
+  sensorServer.stdin.write('quality 1 good\n')
+  await expect(rowOne.getByText('Bad quality')).toHaveCount(0)
+  await expect(rowOne.getByText('Uncertain quality')).toHaveCount(0)
+  await expect(page.locator('.chart-quality-bad').first()).toBeVisible()
+
   const peerObservedBeforePause = await rowFive.locator('.observed-time').innerText()
   sensorServer.stdin.write('p 1\n')
   await expect(rowOne.getByText('Connected, data stale')).toBeVisible({ timeout: 12_000 })
@@ -184,5 +196,22 @@ test('a dropped live update creates a visible missing-data gap', async ({ page }
     return path.slice(path.lastIndexOf('M')).includes('L')
   }).toBe(true)
   await page.screenshot({ path: testInfo.outputPath('dashboard-missing-data.png') })
+  expect(pageErrors).toEqual([])
+})
+
+test('a prolonged outage offers a per-sensor manual retry', async ({ page }, testInfo) => {
+  const pageErrors = []
+  page.on('pageerror', (error) => pageErrors.push(error.message))
+  await page.goto('/')
+  const rowOne = page.getByRole('row').filter({ hasText: 'Ground pressure 001' })
+  await expect(rowOne.getByText('Live', { exact: true })).toBeVisible({ timeout: 40_000 })
+
+  await stopServer(sensorServer)
+  const retryButton = rowOne.getByRole('button', { name: 'Retry Ground pressure 001 now' })
+  await expect(retryButton).toBeVisible({ timeout: 20_000 })
+  await page.screenshot({ path: testInfo.outputPath('dashboard-retry.png') })
+  sensorServer = await startSensorServer()
+  if (await retryButton.isVisible()) await retryButton.click()
+  await expect(rowOne.getByText('Live', { exact: true })).toBeVisible({ timeout: 20_000 })
   expect(pageErrors).toEqual([])
 })

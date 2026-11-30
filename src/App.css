@@ -465,6 +465,20 @@
   color: #86a3b3;
 }
 
+.chart-quality {
+  stroke: #102334;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.chart-quality-uncertain {
+  fill: #f5ad40;
+}
+
+.chart-quality-bad {
+  fill: #fa806f;
+}
+
 .readings-panel {
   min-height: 250px;
   display: flex;
@@ -545,6 +559,17 @@ td strong {
   font-weight: 450;
 }
 
+.reading-bad {
+  color: #ffada3;
+}
+
+.status-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
 .status {
   display: inline-flex;
   align-items: center;
@@ -582,6 +607,34 @@ td strong {
 
 .gap-status {
   margin-left: 6px;
+}
+
+.retry-button {
+  margin-top: 6px;
+  padding: 5px 9px;
+  border: 1px solid #6a9bb3;
+  border-radius: 4px;
+  color: #d9f3ff;
+  background: #173f52;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.retry-button:hover:not(:disabled),
+.retry-button:focus-visible {
+  border-color: #42d9e4;
+  background: #1d5267;
+}
+
+.retry-button:focus-visible {
+  outline: 2px solid #42d9e4;
+  outline-offset: 2px;
+}
+
+.retry-button:disabled {
+  opacity: 0.48;
+  cursor: wait;
 }
 
 .observed-time {

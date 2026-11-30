@@ -35,6 +35,7 @@ export function useTelemetrySelection(ids: readonly SensorId[]): readonly Sensor
     .map((id) => `${id}:${telemetryHub.getVersion(id)}`)
     .join('|'), [selectedIds])
 
-  useSyncExternalStore(subscribe, getVersion)
-  return selectedIds.map((id): SensorView => telemetryHub.getSensorSnapshot(id))
+  const version = useSyncExternalStore(subscribe, getVersion)
+  return useMemo(() => version ? selectedIds.map((id): SensorView =>
+    telemetryHub.getSensorSnapshot(id)) : [], [selectedIds, version])
 }

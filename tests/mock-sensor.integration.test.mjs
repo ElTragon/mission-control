@@ -91,7 +91,7 @@ function connectSensor(port, sensorId) {
   return { socket, messages, waitFor, waitForClose }
 }
 
-test('pause, heartbeat, resume, and targeted disconnect preserve other feeds', { timeout: 18_000 }, async () => {
+test('quality, pause, heartbeat, resume, and targeted disconnect preserve other feeds', { timeout: 25_000 }, async () => {
   const server = spawn(process.execPath, ['server/mock-sensor.mjs'], {
     cwd: projectRoot,
     env: { ...process.env, SENSOR_PORT: '0' },
@@ -114,6 +114,17 @@ test('pause, heartbeat, resume, and targeted disconnect preserve other feeds', {
     assert.equal((await sensor8.waitFor((m) => m.type === 'snapshot')).sensor.id, '8')
     await sensor7.waitFor((m) => m.type === 'update')
     await sensor8.waitFor((m) => m.type === 'update')
+
+    for (const quality of ['bad', 'uncertain', 'good']) {
+      const commandFrom = output.lines.length
+      const readingFrom = sensor7.messages.length
+      server.stdin.write(`quality 7 ${quality}\n`)
+      await output.waitFor(new RegExp(`^quality 7 ${quality}:`), commandFrom)
+      const changed = await sensor7.waitFor((m) =>
+        m.type === 'update' && m.reading.quality === quality, readingFrom)
+      assert.equal(changed.sensorId, '7')
+    }
+    assert.equal(sensor8.messages.at(-1).reading.quality, 'good')
 
     const pauseFrom = output.lines.length
     server.stdin.write('p 7\n')

@@ -47,6 +47,7 @@ Enter these commands in the server terminal:
 | `p 7` | Pause readings from sensor 7; its socket stays open and sends idle heartbeats. |
 | `r 7` | Resume sensor 7. |
 | `d 7` | Disconnect only sensor 7's subscribers. |
+| `quality 7 bad` | Mark subsequent sensor 7 readings as bad quality. Use `uncertain` or `good` to change it again. |
 | `q` | Stop the simulator. |
 
 The dashboard retains the last reading while a feed reconnects. Each new
@@ -56,6 +57,20 @@ readings. Same-epoch sequence gaps appear as **Data missing**; a server
 restart changes the epoch and appears as **Continuity unknown**. Chart lines
 break at either gap. A heartbeat proves connection liveness without making
 an old sensor reading fresh.
+
+If two messages reuse a sequence number with different readings, the hub keeps
+the last accepted reading, marks the feed inconsistent, and reconnects for a
+new snapshot. This is a stream integrity problem, not a sensor quality flag.
+Automatic reconnects use per-sensor exponential backoff with jitter, capped at
+30 seconds. The delay resets after 30 seconds of stable live connection.
+After a 10-second outage, the row offers **Retry now** for that sensor; the
+manual request still uses the shared eight-at-a-time connection limit and a
+five-second cooldown. A server policy rejection requires a manual retry.
+
+Reading quality is separate from connection and freshness. Use `quality 7 bad`
+or `quality 7 uncertain` in the simulator terminal to exercise the dashboard's
+quality indicators, then `quality 7 good` to restore normal readings.
+Non-good readings are shown as markers and excluded from continuous trend lines.
 
 The hub and message contract are in `src/telemetry/`. A future history API
 will need stored samples before it can backfill gaps.
@@ -73,7 +88,7 @@ npm run build
 The browser test starts its own simulator on port 18080 and a production
 preview on port 15173. It checks 100 real browser sockets, selection, stale
 readings, targeted reconnect, a server restart, a deliberately dropped
-update, and the narrow layout.
+update, sensor quality, manual retry, and the narrow layout.
 
 The tests are intentionally layered: hub unit tests cover sequence rules,
 batching, isolated retries, freshness, and bounded history; the integration
